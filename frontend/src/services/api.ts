@@ -30,6 +30,8 @@ export type HealthStatus = {
   status: string
   database: string
   github?: string
+  prometheus: string
+  kubernetes: string
   message: string
 }
 

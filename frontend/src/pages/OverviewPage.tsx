@@ -222,8 +222,44 @@ export function OverviewPage() {
                 status={health?.github === 'Connected' ? 'Connected' : 'Not connected'}
                 tone={health?.github === 'Connected' ? 'success' : 'neutral'}
               />
-              <Connection name="Kubernetes" status="Unavailable" tone="warning" />
-              <Connection name="Metrics (Prometheus)" status="Unavailable" tone="warning" />
+              <Connection
+                name="Kubernetes"
+                status={
+                  health?.kubernetes === 'UP'
+                    ? 'Connected'
+                    : health?.kubernetes === 'NOT_CONFIGURED'
+                      ? 'Not configured'
+                      : health
+                        ? 'Unavailable'
+                        : 'Checking...'
+                }
+                tone={
+                  health?.kubernetes === 'UP'
+                    ? 'success'
+                    : health?.kubernetes === 'NOT_CONFIGURED'
+                      ? 'neutral'
+                      : 'warning'
+                }
+              />
+              <Connection
+                name="Metrics (Prometheus)"
+                status={
+                  health?.prometheus === 'UP'
+                    ? 'Connected'
+                    : health?.prometheus === 'NOT_CONFIGURED'
+                      ? 'Not configured'
+                      : health
+                        ? 'Unavailable'
+                        : 'Checking...'
+                }
+                tone={
+                  health?.prometheus === 'UP'
+                    ? 'success'
+                    : health?.prometheus === 'NOT_CONFIGURED'
+                      ? 'neutral'
+                      : 'warning'
+                }
+              />
             </div>
           </section>
         </>

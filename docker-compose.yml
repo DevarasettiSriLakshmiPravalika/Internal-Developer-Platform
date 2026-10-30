@@ -41,6 +41,9 @@ services:
       ARGOCD_URL: ${ARGOCD_URL:-}
       SONARQUBE_URL: ${SONARQUBE_URL:-http://sonarqube:9000}
       SONARQUBE_TOKEN: ${SONARQUBE_TOKEN:-}
+      PROMETHEUS_URL: http://prometheus:9090
+      KUBERNETES_API_URL: ${KUBERNETES_API_URL:-}
+      KUBERNETES_TOKEN: ${KUBERNETES_TOKEN:-}
     ports:
       - "8090:8090"
     depends_on:

@@ -48,6 +48,11 @@ integrations:
   sonarqube:
     url: ${SONARQUBE_URL:http://localhost:9000}
     token: ${SONARQUBE_TOKEN:}
+  prometheus:
+    url: ${PROMETHEUS_URL:http://prometheus:9090}
+  kubernetes:
+    url: ${KUBERNETES_API_URL:}
+    token: ${KUBERNETES_TOKEN:}
 
 async:
   core-pool-size: 4
