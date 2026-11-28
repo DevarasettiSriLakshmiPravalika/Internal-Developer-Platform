@@ -5,12 +5,18 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /**
  * Integrates with the GitHub REST API to provision repositories and push generated files.
+ * <p>
+ * Account-aware: uses POST /user/repos for personal accounts and POST /orgs/{org}/repos
+ * for GitHub organizations. The distinction is made by calling GET /orgs/{name} at startup
+ * or on first use; if that returns 404 the value is treated as a personal account login.
  */
 @Service
 public class GitHubService {
@@ -22,19 +28,42 @@ public class GitHubService {
     private final String githubToken;
     private final String githubOrg;
 
+    /** Lazily-resolved: true = real org, false = personal account, null = not yet checked. */
+    private Boolean isOrganization = null;
+
     public GitHubService(
             @Value("${integrations.github.token:}") String githubToken,
             @Value("${integrations.github.org:}") String githubOrg) {
-        org.springframework.http.client.SimpleClientHttpRequestFactory factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(3000);
-        factory.setReadTimeout(5000);
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(10000);
         this.restTemplate = new RestTemplate(factory);
         this.githubToken = githubToken;
         this.githubOrg = githubOrg;
     }
 
+    // ─── Public API ───────────────────────────────────────────────────────────
+
     public boolean isConfigured() {
         return githubToken != null && !githubToken.isBlank();
+    }
+
+    /**
+     * Returns the GitHub username of the authenticated token owner via GET /user.
+     */
+    public String getAuthenticatedUserLogin() {
+        if (!isConfigured()) return null;
+        try {
+            ResponseEntity<Map> response = restTemplate.exchange(
+                    GITHUB_API + "/user", HttpMethod.GET, new HttpEntity<>(buildHeaders()), Map.class);
+            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
+                return (String) response.getBody().get("login");
+            }
+        } catch (Exception e) {
+            log.warn("Failed to retrieve authenticated GitHub user login: {}", e.getMessage());
+        }
+        return null;
     }
 
     public String checkHealth() {
@@ -48,8 +77,7 @@ public class GitHubService {
                     new HttpEntity<>(buildHeaders()),
                     Map.class);
             return response.getStatusCode().is2xxSuccessful() ? "Connected" : "UNAVAILABLE";
-        } catch (org.springframework.web.client.HttpClientErrorException.Unauthorized |
-                 org.springframework.web.client.HttpClientErrorException.Forbidden e) {
+        } catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden e) {
             log.warn("GitHub authentication failed: {}", e.getMessage());
             return "AUTH_FAILED";
         } catch (Exception e) {
@@ -59,30 +87,27 @@ public class GitHubService {
     }
 
     /**
-     * Creates a new GitHub repository under the configured org or user.
-     * @return the HTML URL of the created repository, or null if not configured.
+     * Creates a new GitHub repository.
+     * <p>
+     * Uses POST /user/repos for personal accounts and POST /orgs/{org}/repos for organizations.
+     * Returns the full HTML URL of the created repository, or throws a {@link GitHubProvisionException}
+     * on any failure (auth, conflict, rate-limit, network).
+     *
+     * @throws GitHubProvisionException on any failure — never returns null.
      */
     public String createRepository(String repoName, String description, boolean isPrivate) {
-        // Determine appropriate endpoint based on whether an organization is configured
-        // If githubOrg is blank, we create under the authenticated user account.
-        // The endpoint selection logic remains the same, but we now log the chosen owner for clarity.
-
         if (!isConfigured()) {
-            log.warn("GitHub token not configured — skipping repo creation for '{}'", repoName);
-            return null;
+            throw new GitHubProvisionException("GitHub token is not configured — cannot create repository '" + repoName + "'");
         }
 
-        String url = githubOrg != null && !githubOrg.isBlank()
-                ? GITHUB_API + "/orgs/" + githubOrg + "/repos"
-                : GITHUB_API + "/user/repos";
+        String url = resolveCreateRepoUrl();
+        log.info("Creating GitHub repository '{}' via {}", repoName, url);
 
-        Map<String, Object> body = Map.of(
-                "name", repoName,
-                "description", description != null ? description : "",
-                "private", isPrivate,
-                "auto_init", true,
-                "gitignore_template", "Java"
-        );
+        Map<String, Object> body = new HashMap<>();
+        body.put("name", repoName);
+        body.put("description", description != null ? description : "");
+        body.put("private", isPrivate);
+        body.put("auto_init", true);
 
         try {
             ResponseEntity<Map> response = restTemplate.exchange(
@@ -95,91 +120,130 @@ public class GitHubService {
                 log.info("Created GitHub repo: {}", repoUrl);
                 return repoUrl;
             }
+            throw new GitHubProvisionException("GitHub API returned unexpected status " + response.getStatusCode() + " creating repo '" + repoName + "'");
+
+        } catch (HttpClientErrorException.Unauthorized e) {
+            throw new GitHubProvisionException("GitHub token is invalid or expired (401 Unauthorized) — verify GITHUB_TOKEN", e);
+        } catch (HttpClientErrorException.Forbidden e) {
+            throw new GitHubProvisionException("GitHub token lacks required permissions (403 Forbidden) — ensure the token has 'repo' scope", e);
+        } catch (HttpClientErrorException e) {
+            if (e.getStatusCode() == HttpStatus.UNPROCESSABLE_ENTITY) {
+                throw new GitHubProvisionException("Repository '" + repoName + "' already exists or name is invalid (422)", e);
+            }
+            if (e.getStatusCode().value() == 429) {
+                throw new GitHubProvisionException("GitHub API rate limit exceeded — retry later", e);
+            }
+            throw new GitHubProvisionException("GitHub API error creating repo '" + repoName + "': " + e.getStatusCode() + " — " + e.getResponseBodyAsString(), e);
+        } catch (GitHubProvisionException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("Failed to create GitHub repository '{}': {}", repoName, e.getMessage());
+            throw new GitHubProvisionException("Network or unexpected error creating GitHub repo '" + repoName + "': " + e.getMessage(), e);
         }
-        return null;
     }
 
     /**
      * Creates or updates a file in the given GitHub repository via the Contents API.
+     * Fetches the existing file's SHA first so an update (PUT) succeeds if the file already exists.
+     *
+     * @return true on success, false on any failure (errors are logged).
      */
     public boolean pushFile(String repoFullName, String filePath, String content, String commitMessage) {
         if (!isConfigured()) return false;
-        // Determine if the file already exists to include its SHA for updates
-        String getUrl = GITHUB_API + "/repos/" + repoFullName + "/contents/" + filePath;
-        String sha = null;
-        try {
-            ResponseEntity<Map> getResponse = restTemplate.exchange(
-                    getUrl, HttpMethod.GET, new HttpEntity<>(buildHeaders()), Map.class);
-            if (getResponse.getStatusCode() == HttpStatus.OK && getResponse.getBody() != null) {
-                sha = (String) getResponse.getBody().get("sha");
-            }
-        } catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
-            // File does not exist yet – that's fine, we will create it
-        } catch (Exception e) {
-            log.error("Failed to check existing file '{}' in repo '{}': {}", filePath, repoFullName, e.getMessage());
-            return false;
-        }
+
+        // Fetch existing SHA so we can update rather than create if the file already exists
+        String sha = fetchFileSha(repoFullName, filePath);
 
         String url = GITHUB_API + "/repos/" + repoFullName + "/contents/" + filePath;
-        String encoded = java.util.Base64.getEncoder().encodeToString(content.getBytes());
-        java.util.Map<String, Object> body = new java.util.HashMap<>();
+        String encoded = java.util.Base64.getEncoder().encodeToString(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        Map<String, Object> body = new HashMap<>();
         body.put("message", commitMessage);
         body.put("content", encoded);
         if (sha != null) {
-            body.put("sha", sha);
+            body.put("sha", sha); // required for updates
         }
+
         try {
             restTemplate.exchange(url, HttpMethod.PUT, new HttpEntity<>(body, buildHeaders()), Map.class);
+            log.debug("Pushed file '{}' to '{}'", filePath, repoFullName);
             return true;
         } catch (Exception e) {
             log.error("Failed to push file '{}' to '{}': {}", filePath, repoFullName, e.getMessage());
             return false;
         }
     }
-        if (!isConfigured()) return false;
-        String url = GITHUB_API + "/repos/" + repoFullName + "/contents/" + filePath;
 
-        String encoded = java.util.Base64.getEncoder().encodeToString(content.getBytes());
-        Map<String, Object> body = Map.of(
-                "message", commitMessage,
-                "content", encoded
-        );
+    // ─── Helpers ─────────────────────────────────────────────────────────────
 
+    /**
+     * Resolves whether {@link #githubOrg} is a real GitHub organization or a personal account login,
+     * then returns the correct repository-creation endpoint.
+     */
+    private String resolveCreateRepoUrl() {
+        if (githubOrg == null || githubOrg.isBlank()) {
+            return GITHUB_API + "/user/repos";
+        }
+        if (isOrganization == null) {
+            isOrganization = probeIsOrganization(githubOrg);
+        }
+        if (isOrganization) {
+            log.debug("'{}' is a GitHub organization — using org repos endpoint", githubOrg);
+            return GITHUB_API + "/orgs/" + githubOrg + "/repos";
+        } else {
+            log.debug("'{}' is a personal account — using user repos endpoint", githubOrg);
+            return GITHUB_API + "/user/repos";
+        }
+    }
+
+    /**
+     * Calls GET /orgs/{name}. Returns true if the name is a real org, false if it is a personal account.
+     */
+    private boolean probeIsOrganization(String name) {
         try {
-            restTemplate.exchange(url, HttpMethod.PUT, new HttpEntity<>(body, buildHeaders()), Map.class);
-            return true;
+            ResponseEntity<Map> response = restTemplate.exchange(
+                    GITHUB_API + "/orgs/" + name,
+                    HttpMethod.GET,
+                    new HttpEntity<>(buildHeaders()),
+                    Map.class);
+            boolean isOrg = response.getStatusCode().is2xxSuccessful();
+            log.info("GitHub account '{}' probed as: {}", name, isOrg ? "organization" : "personal");
+            return isOrg;
+        } catch (HttpClientErrorException.NotFound e) {
+            log.info("'{}' is not a GitHub organization — will use personal account endpoint", name);
+            return false;
         } catch (Exception e) {
-            log.error("Failed to push file '{}' to '{}': {}", filePath, repoFullName, e.getMessage());
+            log.warn("Could not probe GitHub org '{}': {} — defaulting to personal account endpoint", name, e.getMessage());
             return false;
         }
     }
 
     /**
-     * Retrieves the login name of the authenticated user.
-     * @return the GitHub username, or null if unavailable.
+     * Fetches the SHA of an existing file in a repo. Returns null if the file does not exist.
      */
-    public String getAuthenticatedUserLogin() {
-        if (!isConfigured()) {
-            return null;
-        }
+    private String fetchFileSha(String repoFullName, String filePath) {
         try {
             ResponseEntity<Map> response = restTemplate.exchange(
-                    GITHUB_API + "/user", HttpMethod.GET, new HttpEntity<>(buildHeaders()), Map.class);
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                return (String) response.getBody().get("login");
+                    GITHUB_API + "/repos/" + repoFullName + "/contents/" + filePath,
+                    HttpMethod.GET,
+                    new HttpEntity<>(buildHeaders()),
+                    Map.class);
+            if (response.getStatusCode() == HttpStatus.OK && response.getBody() != null) {
+                return (String) response.getBody().get("sha");
             }
+        } catch (HttpClientErrorException.NotFound e) {
+            // File does not exist yet — first push, no SHA needed
         } catch (Exception e) {
-            log.warn("Failed to retrieve authenticated GitHub user login: {}", e.getMessage());
+            log.warn("Could not fetch SHA for '{}' in '{}': {}", filePath, repoFullName, e.getMessage());
         }
         return null;
     }
 
+    private HttpHeaders buildHeaders() {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(githubToken);
         headers.set("Accept", "application/vnd.github+json");
+        headers.set("X-GitHub-Api-Version", "2022-11-28");
         return headers;
     }
 }

@@ -1,9 +1,9 @@
 package com.forgeflow.service;
 
 import com.forgeflow.audit.AuditService;
-import com.forgeflow.deployment.Deployment;
 import com.forgeflow.deployment.DeploymentRepository;
 import com.forgeflow.deployment.DeploymentService;
+import com.forgeflow.github.GitHubProvisionException;
 import com.forgeflow.github.GitHubService;
 import com.forgeflow.kubernetes.KubernetesService;
 import com.forgeflow.pipeline.PipelineRun;
@@ -21,6 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -67,17 +69,20 @@ public class ServiceProvisioningService {
         this.auditService = auditService;
     }
 
+    // ─── Create / Provision ───────────────────────────────────────────────────
+
     /**
      * Create a service record and start async provisioning.
      */
     public ServiceDtos.ServiceResponse provision(ServiceDtos.CreateServiceRequest request, String ownerEmail) {
         if (serviceRepository.existsByName(request.name())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "A service named '" + request.name() + "' already exists");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "A service named '" + request.name() + "' already exists");
         }
 
         String namespace = request.namespace() != null ? request.namespace() : "default";
-        int port = request.port() != null ? request.port() : 8080;
-        int replicas = request.replicas() != null ? request.replicas() : 2;
+        int port      = request.port()     != null ? request.port()     : 8080;
+        int replicas  = request.replicas() != null ? request.replicas() : 2;
 
         ServiceEntity entity = new ServiceEntity(
                 request.name(), request.description(), request.language(),
@@ -87,9 +92,7 @@ public class ServiceProvisioningService {
         auditService.log(ownerEmail, "SERVICE_CREATED", "service", entity.getName(),
                 "Created service: " + entity.getName() + " (" + entity.getLanguage() + ")");
 
-        // Kick off async provisioning
         provisionAsync(entity.getId(), ownerEmail);
-
         return toResponse(entity);
     }
 
@@ -101,29 +104,43 @@ public class ServiceProvisioningService {
 
         try {
             String repoName = entity.getName();
-            String repoFullName;
 
-            // 1. Create GitHub repository
-            String repoUrl = gitHubService.createRepository(repoName, entity.getDescription(), true);
-            if (repoUrl != null) {
+            // ── 1. Resolve the real repo owner ────────────────────────────────
+            // If GITHUB_ORG is set we use it. Otherwise fall back to the
+            // authenticated user's login (never the fabricated "forgeflow" string).
+            String owner = resolveGitHubOwner();
+
+            // ── 2. Create GitHub repository ───────────────────────────────────
+            String repoFullName;
+            if (gitHubService.isConfigured()) {
+                // createRepository() throws GitHubProvisionException on failure — never returns null
+                String repoUrl = gitHubService.createRepository(repoName, entity.getDescription(), true);
                 entity.setGithubRepoUrl(repoUrl);
-                repoFullName = (githubOrg != null && !githubOrg.isBlank() ? githubOrg : "forgeflow") + "/" + repoName;
+                repoFullName = owner + "/" + repoName;
                 entity.setGithubRepoName(repoFullName);
+                log.info("GitHub repo created: {} → {}", repoFullName, repoUrl);
             } else {
-                repoFullName = "forgeflow/" + repoName;
-                entity.setGithubRepoName(repoFullName);
+                // GitHub not configured — record as local-only, continue provisioning
+                repoFullName = null;
+                entity.setGithubRepoName(null);
+                entity.setGithubRepoUrl(null);
+                log.warn("GitHub not configured — service '{}' will be local-only", repoName);
             }
 
             String dockerImage = dockerHubUsername + "/" + repoName;
             entity.setDockerImage(dockerImage);
             serviceRepository.save(entity);
 
-            // 2. Generate and push artifacts
-            if (gitHubService.isConfigured()) {
-                pushGeneratedFiles(entity, repoFullName, dockerImage, ownerEmail);
+            // ── 3. Push generated files ───────────────────────────────────────
+            if (repoFullName != null && gitHubService.isConfigured()) {
+                List<String> failures = pushGeneratedFiles(entity, repoFullName, dockerImage);
+                if (!failures.isEmpty()) {
+                    throw new GitHubProvisionException(
+                            "Failed to push the following files to '" + repoFullName + "': " + failures);
+                }
             }
 
-            // 3. Create a pipeline run record
+            // ── 4. Pipeline run record ────────────────────────────────────────
             PipelineRun run = new PipelineRun(entity, UUID.randomUUID().toString().substring(0, 8));
             run.setStage("PROVISION");
             run.setDockerImageTag(dockerImage + ":latest");
@@ -131,24 +148,21 @@ public class ServiceProvisioningService {
             run.setCompletedAt(Instant.now());
             pipelineRunRepository.save(run);
 
-            // 4. Mark service as ACTIVE (registration completed)
+            // ── 5. Mark service ACTIVE ────────────────────────────────────────
             entity.setStatus(ServiceEntity.ServiceStatus.ACTIVE);
             serviceRepository.save(entity);
 
-            // 5. Create and trigger initial deployment to Kubernetes
+            // ── 6. Trigger initial Kubernetes deployment ──────────────────────
             deploymentService.createAndTriggerDeployment(
-                    entity,
-                    "1.0.0",
-                    "production",
+                    entity, "1.0.0", "production",
                     dockerImage + ":latest",
                     "Initial deployment provisioned via ForgeFlow",
-                    ownerEmail
-            );
+                    ownerEmail);
 
             auditService.log(ownerEmail, "SERVICE_PROVISIONED", "service", entity.getName(),
-                    "Service provisioned successfully; repo=" + entity.getGithubRepoUrl());
-
+                    "Service provisioned; repo=" + entity.getGithubRepoUrl());
             log.info("Service '{}' provisioned successfully", entity.getName());
+
         } catch (Exception e) {
             log.error("Provisioning failed for service {}: {}", serviceId, e.getMessage(), e);
             entity.setStatus(ServiceEntity.ServiceStatus.FAILED);
@@ -157,48 +171,88 @@ public class ServiceProvisioningService {
         }
     }
 
-    private void pushGeneratedFiles(ServiceEntity entity, String repoFullName, String dockerImage, String ownerEmail) {
-        String name = entity.getName();
-        int port = entity.getPort();
-        int replicas = entity.getReplicas();
+    // ─── File push ───────────────────────────────────────────────────────────
 
-        // Dockerfile
-        gitHubService.pushFile(repoFullName, "Dockerfile",
+    /**
+     * Pushes all required generated files to the GitHub repository.
+     * Checks every return value and collects failures.
+     *
+     * @return list of file paths that failed to push (empty = all succeeded).
+     */
+    private List<String> pushGeneratedFiles(ServiceEntity entity, String repoFullName, String dockerImage) {
+        String name     = entity.getName();
+        int    port     = entity.getPort();
+        int    replicas = entity.getReplicas();
+        List<String> failures = new ArrayList<>();
+
+        push(failures, repoFullName, "Dockerfile",
                 templateEngine.generateDockerfile(entity.getLanguage(), entity.getFramework(), port),
                 "chore: add Dockerfile (generated by ForgeFlow)");
 
-        // Kubernetes manifests
-        String k8sDeployment = templateEngine.generateKubernetesDeployment(name, dockerImage + ":latest",
-                entity.getNamespace(), port, replicas);
-        gitHubService.pushFile(repoFullName, "k8s/deployment.yaml", k8sDeployment,
+        push(failures, repoFullName, "k8s/deployment.yaml",
+                templateEngine.generateKubernetesDeployment(name, dockerImage + ":latest",
+                        entity.getNamespace(), port, replicas),
                 "chore: add Kubernetes Deployment manifest");
 
-        gitHubService.pushFile(repoFullName, "k8s/service.yaml",
+        push(failures, repoFullName, "k8s/service.yaml",
                 templateEngine.generateKubernetesService(name, entity.getNamespace(), port),
                 "chore: add Kubernetes Service manifest");
 
-        gitHubService.pushFile(repoFullName, "k8s/ingress.yaml",
+        push(failures, repoFullName, "k8s/ingress.yaml",
                 templateEngine.generateKubernetesIngress(name, entity.getNamespace(), name + ".forgeflow.io"),
                 "chore: add Kubernetes Ingress manifest");
 
-        // Helm chart
-        gitHubService.pushFile(repoFullName, "helm/" + name + "/Chart.yaml",
+        push(failures, repoFullName, "helm/" + name + "/Chart.yaml",
                 templateEngine.generateHelmChart(name, entity.getDescription()),
                 "chore: add Helm Chart.yaml");
 
-        gitHubService.pushFile(repoFullName, "helm/" + name + "/values.yaml",
+        push(failures, repoFullName, "helm/" + name + "/values.yaml",
                 templateEngine.generateHelmValues(name, dockerImage, port, replicas),
                 "chore: add Helm values.yaml");
 
-        // CI/CD
-        gitHubService.pushFile(repoFullName, ".github/workflows/ci-cd.yml",
+        push(failures, repoFullName, ".github/workflows/ci-cd.yml",
                 templateEngine.generateGithubActionsWorkflow(name, entity.getLanguage(), dockerHubUsername),
                 "ci: add GitHub Actions CI/CD pipeline");
 
-        gitHubService.pushFile(repoFullName, "Jenkinsfile",
+        push(failures, repoFullName, "Jenkinsfile",
                 templateEngine.generateJenkinsfile(name, dockerHubUsername),
                 "ci: add Jenkinsfile");
+
+        return failures;
     }
+
+    /** Wraps pushFile and records path in failures list when it returns false. */
+    private void push(List<String> failures, String repoFullName, String path, String content, String msg) {
+        if (!gitHubService.pushFile(repoFullName, path, content, msg)) {
+            failures.add(path);
+        }
+    }
+
+    // ─── Owner resolution ─────────────────────────────────────────────────────
+
+    /**
+     * Returns the GitHub account name to use as the repository owner.
+     * <ul>
+     *   <li>If GITHUB_ORG is set (and non-blank), returns it directly.</li>
+     *   <li>Otherwise resolves the authenticated user's login via GET /user.</li>
+     *   <li>Falls back to "unknown" only if the token cannot authenticate.</li>
+     * </ul>
+     */
+    private String resolveGitHubOwner() {
+        if (githubOrg != null && !githubOrg.isBlank()) {
+            return githubOrg;
+        }
+        if (gitHubService.isConfigured()) {
+            String login = gitHubService.getAuthenticatedUserLogin();
+            if (login != null && !login.isBlank()) {
+                return login;
+            }
+        }
+        log.warn("Could not resolve GitHub owner — repo full name will use 'unknown'");
+        return "unknown";
+    }
+
+    // ─── Queries ─────────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
     public Page<ServiceDtos.ServiceResponse> list(Pageable pageable) {
@@ -225,6 +279,8 @@ public class ServiceProvisioningService {
         auditService.log(actorEmail, "SERVICE_DELETED", "service", entity.getName(),
                 "Service deleted: " + entity.getName());
     }
+
+    // ─── Mapping ─────────────────────────────────────────────────────────────
 
     private ServiceDtos.ServiceResponse toResponse(ServiceEntity e) {
         return new ServiceDtos.ServiceResponse(

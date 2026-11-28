@@ -68,7 +68,7 @@ export function RepositoriesPage() {
                     <td style={{ padding: '14px 16px', fontFamily: 'monospace' }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <GitBranch size={13} style={{ color: '#65d6b4' }} />
-                        {s.githubRepoName || `forgeflow/${s.name}`}
+                        {s.githubRepoName ?? '\u2014'}
                       </span>
                     </td>
                     <td style={{ padding: '14px 16px', textTransform: 'capitalize' }}>{s.language}</td>
@@ -86,7 +86,7 @@ export function RepositoriesPage() {
                           Open on GitHub <ExternalLink size={12} />
                         </a>
                       ) : (
-                        <span style={{ color: '#6f7a86' }}>Local scaffold</span>
+                        <span style={{ color: '#6f7a86' }}>Local only (no GitHub repo)</span>
                       )}
                     </td>
                     <td style={{ padding: '14px 16px', color: '#6f7a86' }}>
