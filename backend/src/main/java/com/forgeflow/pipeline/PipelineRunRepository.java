@@ -9,4 +9,5 @@ public interface PipelineRunRepository extends JpaRepository<PipelineRun, Long> 
     Page<PipelineRun> findByServiceId(Long serviceId, Pageable pageable);
     List<PipelineRun> findTop5ByOrderByCreatedAtDesc();
     long countByStatus(PipelineRun.PipelineStatus status);
+    java.util.Optional<PipelineRun> findFirstByDeploymentId(Long deploymentId);
 }

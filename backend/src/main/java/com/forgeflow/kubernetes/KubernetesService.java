@@ -306,6 +306,32 @@ public class KubernetesService {
         }
     }
 
+    /** Returns the image/runtime failure reported by a workload pod, if one is already known. */
+    public String getPodFailure(String namespace, String serviceName) {
+        KubernetesClient client = getClient();
+        if (client == null) return null;
+        try {
+            var pods = client.pods().inNamespace(namespace).withLabel("app", serviceName).list().getItems();
+            for (var pod : pods) {
+                if (pod.getStatus() == null || pod.getStatus().getContainerStatuses() == null) continue;
+                for (var container : pod.getStatus().getContainerStatuses()) {
+                    var waiting = container.getState() != null ? container.getState().getWaiting() : null;
+                    if (waiting != null && waiting.getReason() != null) {
+                        String reason = waiting.getReason();
+                        if (reason.contains("ImagePull") || reason.equals("ErrImageNeverPull")
+                                || reason.equals("CreateContainerConfigError") || reason.equals("CrashLoopBackOff")
+                                || reason.equals("RunContainerError") || reason.equals("CreateContainerError")) {
+                            return reason + (waiting.getMessage() != null ? ": " + waiting.getMessage() : "") + " (pod " + pod.getMetadata().getName() + ")";
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not inspect pod failures for '{}/{}': {}", namespace, serviceName, e.getMessage());
+        }
+        return null;
+    }
+
     public boolean deleteWorkload(String namespace, String serviceName) {
         KubernetesClient client = getClient();
         if (client == null) return false;

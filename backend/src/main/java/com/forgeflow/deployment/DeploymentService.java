@@ -56,6 +56,7 @@ public class DeploymentService {
         run.setStage("DEPLOY");
         run.setDockerImageTag(imageTag != null ? imageTag : (service.getName() + ":" + version));
         run.setStatus(PipelineRun.PipelineStatus.RUNNING);
+        run.setDeploymentId(deployment.getId());
         pipelineRunRepository.save(run);
 
         auditService.log(deployedBy, "DEPLOYMENT_INITIATED", "deployment",
@@ -158,10 +159,33 @@ public class DeploymentService {
         DeploymentStatus currentClusterStatus = kubernetesService.checkRolloutStatus(
                 namespace, service.getName(), service.getReplicas());
 
-        if (currentClusterStatus != DeploymentStatus.UNKNOWN) {
+        String podFailure = kubernetesService.getPodFailure(namespace, service.getName());
+        if (podFailure != null) {
+            // Registry publication may still be running after the manifests were applied.
+            // Let Kubernetes retry pulls while CI publishes, then make a persistent failure terminal.
+            boolean timedOut = deployment.getCreatedAt() != null
+                    && deployment.getCreatedAt().isBefore(Instant.now().minusSeconds(300));
+            deployment.setNotes("Kubernetes pod issue: " + podFailure + (timedOut ? " (image unavailable after 5 minutes)" : " (waiting for image publication; retrying)"));
+            if (timedOut) {
+                deployment.setStatus(DeploymentStatus.FAILED);
+                pipelineRunRepository.findFirstByDeploymentId(deploymentId).ifPresent(run -> {
+                    run.setStatus(PipelineRun.PipelineStatus.FAILED);
+                    run.setCompletedAt(Instant.now());
+                    pipelineRunRepository.save(run);
+                });
+            } else {
+                deployment.setStatus(DeploymentStatus.DEPLOYING);
+            }
+            deploymentRepository.save(deployment);
+        } else if (currentClusterStatus != DeploymentStatus.UNKNOWN) {
             deployment.setStatus(currentClusterStatus);
             if (currentClusterStatus == DeploymentStatus.DEPLOYED) {
                 deployment.setNotes("Rollout complete: all replicas healthy in Kubernetes");
+                pipelineRunRepository.findFirstByDeploymentId(deploymentId).ifPresent(run -> {
+                    run.setStatus(PipelineRun.PipelineStatus.SUCCESS);
+                    run.setCompletedAt(Instant.now());
+                    pipelineRunRepository.save(run);
+                });
             }
             deploymentRepository.save(deployment);
         }

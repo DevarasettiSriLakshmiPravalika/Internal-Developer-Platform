@@ -42,7 +42,7 @@ integrations:
     token: ${GITHUB_TOKEN:}
     org: ${GITHUB_ORG:}
   dockerhub:
-    username: ${DOCKERHUB_USERNAME:forgeflow}
+    username: ${DOCKERHUB_USERNAME:}
   argocd:
     url: ${ARGOCD_URL:}
   sonarqube:

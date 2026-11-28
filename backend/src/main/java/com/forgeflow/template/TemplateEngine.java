@@ -1,6 +1,7 @@
 package com.forgeflow.template;
 
 import org.springframework.stereotype.Service;
+import java.util.Map;
 
 /**
  * Generates project files (Dockerfile, K8s manifests, Helm charts, CI/CD pipelines)
@@ -8,6 +9,28 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class TemplateEngine {
+
+    /** Minimal runnable application files so every generated Dockerfile has a real build context. */
+    public Map<String, String> generateApplicationFiles(String language, String name, int port) {
+        return switch (language.toLowerCase()) {
+            case "python" -> Map.of(
+                    "app.py", "from http.server import BaseHTTPRequestHandler, HTTPServer\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.send_header('Content-Type', 'application/json')\n        self.end_headers()\n        self.wfile.write(b'{\\\"status\\\":\\\"ok\\\"}')\n\nHTTPServer(('0.0.0.0', " + port + "), Handler).serve_forever()\n",
+                    "requirements.txt", "");
+            case "nodejs" -> Map.of(
+                    "index.js", "const http = require('http');\nconst port = Number(process.env.APP_PORT || " + port + ");\nhttp.createServer((req, res) => { res.writeHead(200, {'content-type':'application/json'}); res.end(JSON.stringify({status:'ok'})); }).listen(port, '0.0.0.0');\n",
+                    "package.json", "{\n  \"name\": \"" + name + "\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": { \"start\": \"node index.js\" }\n}\n");
+            case "go" -> Map.of(
+                    "go.mod", "module " + name + "\n\ngo 1.23\n",
+                    "main.go", "package main\nimport (\"fmt\"; \"net/http\"; \"os\")\nfunc main() { port := os.Getenv(\"APP_PORT\"); if port == \"\" { port = \"" + port + "\" }; http.HandleFunc(\"/\", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{\"status\":\"ok\"}`) }); http.ListenAndServe(\"0.0.0.0:\"+port, nil) }\n");
+            case "dotnet" -> Map.of(
+                    name + ".csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType><AssemblyName>app</AssemblyName></PropertyGroup></Project>\n",
+                    "Program.cs", "var builder = WebApplication.CreateBuilder(args); var app = builder.Build(); app.MapGet(\"/\", () => Results.Ok(new { status = \"ok\" })); app.MapGet(\"/health\", () => Results.Ok()); app.Run(\"http://0.0.0.0:" + port + "\");\n");
+            default -> Map.of(
+                    "pom.xml", "<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\"><modelVersion>4.0.0</modelVersion><groupId>io.forgeflow.generated</groupId><artifactId>" + name + "</artifactId><version>1.0.0</version><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.5</version><relativePath/></parent><properties><java.version>21</java.version></properties><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-actuator</artifactId></dependency></dependencies><build><plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>\n",
+                    "src/main/resources/application.properties", "server.port=${APP_PORT:" + port + "}\nmanagement.endpoints.web.exposure.include=health\n",
+                    "src/main/java/io/forgeflow/generated/Application.java", "package io.forgeflow.generated;\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\nimport org.springframework.web.bind.annotation.*;\n@SpringBootApplication @RestController public class Application { public static void main(String[] args) { SpringApplication.run(Application.class, args); } @GetMapping({\"/\", \"/health\"}) public java.util.Map<String,String> health() { return java.util.Map.of(\"status\", \"ok\"); } }\n");
+        };
+    }
 
     public String generateDockerfile(String language, String framework, int port) {
         return switch (language.toLowerCase()) {
@@ -388,7 +411,7 @@ public class TemplateEngine {
                 FROM node:22-alpine AS build
                 WORKDIR /app
                 COPY package*.json ./
-                RUN npm ci --only=production
+                RUN npm install --omit=dev
 
                 FROM node:22-alpine
                 WORKDIR /app
@@ -405,7 +428,7 @@ public class TemplateEngine {
         return """
                 FROM golang:1.23-alpine AS build
                 WORKDIR /app
-                COPY go.mod go.sum ./
+                COPY go.mod ./
                 RUN go mod download
                 COPY . .
                 RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o app .
