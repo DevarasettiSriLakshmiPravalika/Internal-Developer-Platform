@@ -1,8 +1,8 @@
-import { useQuery } from '@tanstack/react-query'
-import { Server, ExternalLink, RefreshCw } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Server, ExternalLink, RefreshCw, Cpu } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getDeployments } from '../services/api'
+import { getDeployments, syncDeployments } from '../services/api'
 import { PageHeader } from '../components/PageHeader'
 import { StatusBadge } from '../components/StatusBadge'
 import { LoadingSpinner } from '../components/LoadingSpinner'
@@ -12,11 +12,21 @@ import type { Deployment } from '../types/service'
 
 export function DeploymentsPage() {
   const [page, setPage] = useState(0)
+  const queryClient = useQueryClient()
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ['deployments', page],
     queryFn: () => getDeployments(page),
     retry: 1,
+    refetchInterval: 10_000,
+  })
+
+  const syncMutation = useMutation({
+    mutationFn: () => syncDeployments(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['deployments'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+    },
   })
 
   const deployments: Deployment[] = data?.content ?? []
@@ -24,13 +34,23 @@ export function DeploymentsPage() {
   return (
     <div className="content-wrap">
       <PageHeader
-        eyebrow="GITOPS WORKFLOW"
+        eyebrow="GITOPS & WORKLOADS"
         title="Deployments"
-        subtitle="Manage and inspect deployments synchronized through ArgoCD across Kubernetes clusters."
+        subtitle="Manage and inspect deployments synchronized across your Kubernetes cluster."
         action={
-          <button className="secondary-button" onClick={() => refetch()} disabled={isFetching}>
-            <RefreshCw size={14} className={isFetching ? 'spin' : ''} /> Refresh
-          </button>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button
+              className="secondary-button"
+              onClick={() => syncMutation.mutate()}
+              disabled={syncMutation.isPending}
+            >
+              <Cpu size={14} className={syncMutation.isPending ? 'spin' : ''} />
+              {syncMutation.isPending ? 'Syncing…' : 'Sync with Kubernetes'}
+            </button>
+            <button className="secondary-button" onClick={() => refetch()} disabled={isFetching}>
+              <RefreshCw size={14} className={isFetching ? 'spin' : ''} /> Refresh
+            </button>
+          </div>
         }
       />
 
@@ -91,6 +111,19 @@ export function DeploymentsPage() {
                     </td>
                     <td style={{ padding: '14px 16px' }}>
                       <StatusBadge status={d.status} />
+                      {d.notes && (
+                        <div
+                          style={{
+                            fontSize: 10,
+                            marginTop: 4,
+                            maxWidth: 240,
+                            color: d.status === 'FAILED' ? '#f87171' : '#89939e',
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {d.notes}
+                        </div>
+                      )}
                     </td>
                     <td style={{ padding: '14px 16px', fontFamily: 'monospace', color: '#65d6b4' }}>
                       {d.imageTag || 'latest'}

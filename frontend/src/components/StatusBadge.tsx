@@ -10,9 +10,12 @@ const toneMap: Record<string, Tone> = {
   FAILED: 'danger',
   ARCHIVED: 'neutral',
   // Deployment statuses
-  RUNNING: 'success',
+  DEPLOYED: 'success',
   DEPLOYING: 'warning',
+  BUILDING: 'info',
+  RUNNING: 'success',
   ROLLED_BACK: 'neutral',
+  UNKNOWN: 'neutral',
   // Pipeline statuses
   SUCCESS: 'success',
   CANCELLED: 'neutral',

@@ -21,6 +21,9 @@ class HealthControllerTest {
     void returnsApiHealth() throws Exception {
         mockMvc.perform(get("/api/health"))
                 .andExpect(status().isOk())
-            .andExpect(content().json("{\"status\":\"UP\",\"database\":\"UP\",\"message\":\"ForgeFlow API is running\"}"));
+                .andExpect(content().json("{\"status\":\"UP\",\"database\":\"UP\",\"message\":\"ForgeFlow API is running\"}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.kubernetes").exists())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.prometheus").exists())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.github").exists());
     }
 }

@@ -1,8 +1,8 @@
-import { ExternalLink, Terminal } from 'lucide-react'
+import { ExternalLink, Terminal, Activity, AlertCircle } from 'lucide-react'
 import { PageHeader } from '../components/PageHeader'
+import { useQuery } from '@tanstack/react-query'
+import { getDashboard, getHealth } from '../services/api'
 import {
-  AreaChart,
-  Area,
   XAxis,
   YAxis,
   Tooltip,
@@ -11,27 +11,33 @@ import {
   Bar,
 } from 'recharts'
 
-const mockMetricsData = [
-  { time: '12:00', requests: 120, latency: 42, cpu: 28 },
-  { time: '13:00', requests: 190, latency: 48, cpu: 34 },
-  { time: '14:00', requests: 300, latency: 65, cpu: 52 },
-  { time: '15:00', requests: 280, latency: 58, cpu: 46 },
-  { time: '16:00', requests: 420, latency: 72, cpu: 65 },
-  { time: '17:00', requests: 380, latency: 60, cpu: 58 },
-  { time: '18:00', requests: 450, latency: 55, cpu: 62 },
-]
-
-const mockPipelineHealthData = [
-  { service: 'auth-svc', success: 18, failed: 1 },
-  { service: 'payment-svc', success: 24, failed: 0 },
-  { service: 'order-svc', success: 15, failed: 2 },
-  { service: 'inventory-svc', success: 12, failed: 0 },
-  { service: 'notification-svc', success: 30, failed: 1 },
-]
-
 export function ObservabilityPage() {
   const grafanaUrl = import.meta.env.VITE_GRAFANA_URL || 'http://localhost:3000'
   const prometheusUrl = import.meta.env.VITE_PROMETHEUS_URL || 'http://localhost:9090'
+
+  const { data: metrics } = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: getDashboard,
+    refetchInterval: 10_000,
+  })
+
+  const { data: health } = useQuery({
+    queryKey: ['health'],
+    queryFn: getHealth,
+    refetchInterval: 10_000,
+  })
+
+  const isPrometheusUp = health?.prometheus === 'UP' || health?.prometheus === 'Connected'
+
+  const pipelineData = metrics && (metrics.successPipelines > 0 || metrics.failedPipelines > 0)
+    ? [
+        {
+          category: 'All Services',
+          success: metrics.successPipelines,
+          failed: metrics.failedPipelines,
+        },
+      ]
+    : []
 
   return (
     <div className="content-wrap">
@@ -66,24 +72,26 @@ export function ObservabilityPage() {
       {/* Metrics Row */}
       <section className="metric-grid" aria-label="Observability Highlights" style={{ marginBottom: 24 }}>
         <article className="metric">
-          <span className="metric-label">Aggregated RPS</span>
-          <strong>450 req/s</strong>
-          <small>Cluster ingress throughput</small>
+          <span className="metric-label">Services Monitored</span>
+          <strong>{metrics?.totalServices ?? 0}</strong>
+          <small>{metrics?.activeServices ?? 0} active in platform</small>
         </article>
         <article className="metric">
-          <span className="metric-label">P95 Response Latency</span>
-          <strong>55 ms</strong>
-          <small>Within &lt;100ms SLO</small>
+          <span className="metric-label">Active Deployments</span>
+          <strong>{metrics?.runningDeployments ?? 0}</strong>
+          <small>Cluster rollout status</small>
         </article>
         <article className="metric">
-          <span className="metric-label">Active Pods Scraped</span>
-          <strong>14</strong>
-          <small>Annotated with prometheus.io/scrape</small>
+          <span className="metric-label">Pipeline Success Rate</span>
+          <strong>{metrics ? `${metrics.pipelineHealthPercent.toFixed(0)}%` : 'Unavailable'}</strong>
+          <small>{metrics ? `${metrics.successPipelines} passed / ${metrics.failedPipelines} failed` : 'No pipeline data'}</small>
         </article>
         <article className="metric">
-          <span className="metric-label">Log Ingestion Rate</span>
-          <strong>1.2 MB/s</strong>
-          <small>Collected via Fluent Bit to Loki</small>
+          <span className="metric-label">Prometheus Status</span>
+          <strong style={{ color: isPrometheusUp ? '#65d6b4' : '#f87171' }}>
+            {isPrometheusUp ? 'HEALTHY' : 'UNAVAILABLE'}
+          </strong>
+          <small>{isPrometheusUp ? 'Scraping metrics' : 'Check Prometheus container'}</small>
         </article>
       </section>
 
@@ -92,25 +100,28 @@ export function ObservabilityPage() {
         <div className="panel" style={{ height: 320, display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
             <h3 style={{ margin: 0, fontSize: 13, color: '#f3f4f6' }}>HTTP Ingress Throughput & Latency</h3>
-            <span style={{ fontSize: 11, color: '#65d6b4' }}>Prometheus Live</span>
+            <span style={{ fontSize: 11, color: isPrometheusUp ? '#65d6b4' : '#f87171' }}>
+              {isPrometheusUp ? 'Prometheus Live' : 'Disconnected'}
+            </span>
           </div>
-          <div style={{ flex: 1, minHeight: 0 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={mockMetricsData}>
-                <defs>
-                  <linearGradient id="reqGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#65d6b4" stopOpacity={0.4} />
-                    <stop offset="95%" stopColor="#65d6b4" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="time" stroke="#526071" fontSize={11} />
-                <YAxis stroke="#526071" fontSize={11} />
-                <Tooltip
-                  contentStyle={{ background: '#11161d', border: '1px solid #27303a', borderRadius: 4, fontSize: 11 }}
-                />
-                <Area type="monotone" dataKey="requests" stroke="#65d6b4" fillOpacity={1} fill="url(#reqGrad)" name="Requests/s" />
-              </AreaChart>
-            </ResponsiveContainer>
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {isPrometheusUp ? (
+              <div style={{ textAlign: 'center', color: '#89939e', fontSize: 12 }}>
+                <Activity size={24} style={{ color: '#65d6b4', margin: '0 auto 8px', display: 'block' }} />
+                <span>Prometheus live target connected and scraping.</span>
+                <div style={{ fontSize: 11, color: '#526071', marginTop: 4 }}>
+                  Open Grafana dashboards to inspect real-time JVM & ingress metrics.
+                </div>
+              </div>
+            ) : (
+              <div style={{ textAlign: 'center', color: '#f87171', fontSize: 12 }}>
+                <AlertCircle size={24} style={{ color: '#f87171', margin: '0 auto 8px', display: 'block' }} />
+                <span>Prometheus metrics server is currently unavailable.</span>
+                <div style={{ fontSize: 11, color: '#526071', marginTop: 4 }}>
+                  Ensure Prometheus is running at {prometheusUrl}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -120,17 +131,23 @@ export function ObservabilityPage() {
             <span style={{ fontSize: 11, color: '#60a5fa' }}>Historical</span>
           </div>
           <div style={{ flex: 1, minHeight: 0 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={mockPipelineHealthData}>
-                <XAxis dataKey="service" stroke="#526071" fontSize={10} />
-                <YAxis stroke="#526071" fontSize={11} />
-                <Tooltip
-                  contentStyle={{ background: '#11161d', border: '1px solid #27303a', borderRadius: 4, fontSize: 11 }}
-                />
-                <Bar dataKey="success" fill="#65d6b4" name="Successful Runs" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="failed" fill="#f87171" name="Failures" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {pipelineData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={pipelineData}>
+                  <XAxis dataKey="category" stroke="#526071" fontSize={10} />
+                  <YAxis stroke="#526071" fontSize={11} />
+                  <Tooltip
+                    contentStyle={{ background: '#11161d', border: '1px solid #27303a', borderRadius: 4, fontSize: 11 }}
+                  />
+                  <Bar dataKey="success" fill="#65d6b4" name="Successful Runs" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="failed" fill="#f87171" name="Failures" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: '#89939e', fontSize: 12 }}>
+                No build or deployment runs recorded yet.
+              </div>
+            )}
           </div>
         </div>
       </div>

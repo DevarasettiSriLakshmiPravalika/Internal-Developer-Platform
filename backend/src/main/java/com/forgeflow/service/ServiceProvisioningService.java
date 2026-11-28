@@ -3,7 +3,9 @@ package com.forgeflow.service;
 import com.forgeflow.audit.AuditService;
 import com.forgeflow.deployment.Deployment;
 import com.forgeflow.deployment.DeploymentRepository;
+import com.forgeflow.deployment.DeploymentService;
 import com.forgeflow.github.GitHubService;
+import com.forgeflow.kubernetes.KubernetesService;
 import com.forgeflow.pipeline.PipelineRun;
 import com.forgeflow.pipeline.PipelineRunRepository;
 import com.forgeflow.template.TemplateEngine;
@@ -18,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -32,9 +35,11 @@ public class ServiceProvisioningService {
 
     private final ServiceRepository serviceRepository;
     private final DeploymentRepository deploymentRepository;
+    private final DeploymentService deploymentService;
     private final PipelineRunRepository pipelineRunRepository;
     private final TemplateEngine templateEngine;
     private final GitHubService gitHubService;
+    private final KubernetesService kubernetesService;
     private final AuditService auditService;
 
     @Value("${integrations.dockerhub.username:forgeflow}")
@@ -46,15 +51,19 @@ public class ServiceProvisioningService {
     public ServiceProvisioningService(
             ServiceRepository serviceRepository,
             DeploymentRepository deploymentRepository,
+            DeploymentService deploymentService,
             PipelineRunRepository pipelineRunRepository,
             TemplateEngine templateEngine,
             GitHubService gitHubService,
+            KubernetesService kubernetesService,
             AuditService auditService) {
         this.serviceRepository = serviceRepository;
         this.deploymentRepository = deploymentRepository;
+        this.deploymentService = deploymentService;
         this.pipelineRunRepository = pipelineRunRepository;
         this.templateEngine = templateEngine;
         this.gitHubService = gitHubService;
+        this.kubernetesService = kubernetesService;
         this.auditService = auditService;
     }
 
@@ -118,17 +127,23 @@ public class ServiceProvisioningService {
             PipelineRun run = new PipelineRun(entity, UUID.randomUUID().toString().substring(0, 8));
             run.setStage("PROVISION");
             run.setDockerImageTag(dockerImage + ":latest");
+            run.setStatus(PipelineRun.PipelineStatus.SUCCESS);
+            run.setCompletedAt(Instant.now());
             pipelineRunRepository.save(run);
 
-            // 4. Mark service as ACTIVE
+            // 4. Mark service as ACTIVE (registration completed)
             entity.setStatus(ServiceEntity.ServiceStatus.ACTIVE);
             serviceRepository.save(entity);
 
-            // 5. Create initial deployment record
-            Deployment deployment = new Deployment(entity, "1.0.0", "production", ownerEmail);
-            deployment.setStatus(Deployment.DeploymentStatus.RUNNING);
-            deployment.setImageTag(dockerImage + ":latest");
-            deploymentRepository.save(deployment);
+            // 5. Create and trigger initial deployment to Kubernetes
+            deploymentService.createAndTriggerDeployment(
+                    entity,
+                    "1.0.0",
+                    "production",
+                    dockerImage + ":latest",
+                    "Initial deployment provisioned via ForgeFlow",
+                    ownerEmail
+            );
 
             auditService.log(ownerEmail, "SERVICE_PROVISIONED", "service", entity.getName(),
                     "Service provisioned successfully; repo=" + entity.getGithubRepoUrl());
@@ -199,6 +214,13 @@ public class ServiceProvisioningService {
     public void deleteService(Long id, String actorEmail) {
         ServiceEntity entity = serviceRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Service not found"));
+
+        try {
+            kubernetesService.deleteWorkload(entity.getNamespace(), entity.getName());
+        } catch (Exception e) {
+            log.warn("Could not delete Kubernetes workload for {}: {}", entity.getName(), e.getMessage());
+        }
+
         serviceRepository.delete(entity);
         auditService.log(actorEmail, "SERVICE_DELETED", "service", entity.getName(),
                 "Service deleted: " + entity.getName());

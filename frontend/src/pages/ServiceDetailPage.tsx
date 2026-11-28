@@ -273,6 +273,11 @@ export function ServiceDetailPage() {
                       <td style={{ padding: '12px', textTransform: 'capitalize' }}>{d.environment}</td>
                       <td style={{ padding: '12px' }}>
                         <StatusBadge status={d.status} />
+                        {d.notes && (
+                          <div style={{ fontSize: 10, color: d.status === 'FAILED' ? '#f87171' : '#89939e', marginTop: 4, maxWidth: 220, wordBreak: 'break-word' }}>
+                            {d.notes}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: '12px', fontFamily: 'monospace', color: '#89939e' }}>
                         {d.imageTag || '—'}

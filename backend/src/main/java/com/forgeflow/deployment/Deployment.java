@@ -9,7 +9,22 @@ import java.time.Instant;
 public class Deployment {
 
     public enum DeploymentStatus {
-        PENDING, DEPLOYING, RUNNING, FAILED, ROLLED_BACK
+        PENDING, BUILDING, DEPLOYING, DEPLOYED, FAILED, UNKNOWN;
+
+        public static DeploymentStatus fromString(String val) {
+            if (val == null || val.isBlank()) return PENDING;
+            return switch (val.toUpperCase()) {
+                case "RUNNING" -> DEPLOYED;
+                case "ROLLED_BACK" -> FAILED;
+                default -> {
+                    try {
+                        yield valueOf(val.toUpperCase());
+                    } catch (IllegalArgumentException e) {
+                        yield UNKNOWN;
+                    }
+                }
+            };
+        }
     }
 
     @Id

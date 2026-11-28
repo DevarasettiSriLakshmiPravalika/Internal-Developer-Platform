@@ -38,8 +38,15 @@ public class DashboardController {
         long activeServices = serviceRepository.findByStatus(ServiceEntity.ServiceStatus.ACTIVE).size();
         long failedServices = serviceRepository.findByStatus(ServiceEntity.ServiceStatus.FAILED).size();
         long totalDeployments = deploymentRepository.count();
-        long runningDeployments = deploymentRepository.findByStatus(
-                com.forgeflow.deployment.Deployment.DeploymentStatus.RUNNING).size();
+        long deployedCount = deploymentRepository.findByStatus(
+                com.forgeflow.deployment.Deployment.DeploymentStatus.DEPLOYED).size();
+        long deployingCount = deploymentRepository.findByStatus(
+                com.forgeflow.deployment.Deployment.DeploymentStatus.DEPLOYING).size();
+        long legacyRunningCount = deploymentRepository.findAll().stream()
+                .filter(d -> "RUNNING".equalsIgnoreCase(d.getStatus().name()))
+                .count();
+        long runningDeployments = deployedCount + deployingCount + legacyRunningCount;
+
         long successPipelines = pipelineRunRepository.countByStatus(PipelineRun.PipelineStatus.SUCCESS);
         long failedPipelines = pipelineRunRepository.countByStatus(PipelineRun.PipelineStatus.FAILED);
         long totalPipelines = pipelineRunRepository.count();
@@ -48,13 +55,29 @@ public class DashboardController {
                 ? Math.round((double) successPipelines / totalPipelines * 1000.0) / 10.0
                 : 0.0;
 
-        List<RecentActivity> recentActivities = pipelineRunRepository
-                .findTop5ByOrderByCreatedAtDesc().stream()
-                .map(r -> new RecentActivity(
-                        r.getService().getName(),
-                        r.getStatus().name(),
-                        r.getCreatedAt().toString()))
-                .toList();
+        List<com.forgeflow.deployment.Deployment> recentDeployments = deploymentRepository.findTop5ByOrderByCreatedAtDesc();
+        List<RecentActivity> recentActivities;
+
+        if (!recentDeployments.isEmpty()) {
+            recentActivities = recentDeployments.stream()
+                    .map(d -> new RecentActivity(
+                            d.getService().getName(),
+                            d.getStatus().name(),
+                            d.getCreatedAt().toString(),
+                            d.getVersion(),
+                            d.getEnvironment()))
+                    .toList();
+        } else {
+            recentActivities = pipelineRunRepository
+                    .findTop5ByOrderByCreatedAtDesc().stream()
+                    .map(r -> new RecentActivity(
+                            r.getService().getName(),
+                            r.getStatus().name(),
+                            r.getCreatedAt().toString(),
+                            "1.0.0",
+                            "production"))
+                    .toList();
+        }
 
         return new DashboardResponse(
                 totalServices, activeServices, failedServices,
@@ -69,5 +92,14 @@ public class DashboardController {
             double pipelineHealthPercent, long successPipelines, long failedPipelines,
             List<RecentActivity> recentActivity) {}
 
-    public record RecentActivity(String serviceName, String status, String timestamp) {}
+    public record RecentActivity(
+            String serviceName,
+            String status,
+            String timestamp,
+            String version,
+            String environment) {
+        public RecentActivity(String serviceName, String status, String timestamp) {
+            this(serviceName, status, timestamp, null, null);
+        }
+    }
 }

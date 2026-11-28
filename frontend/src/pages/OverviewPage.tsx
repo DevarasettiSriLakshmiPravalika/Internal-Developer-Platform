@@ -42,13 +42,14 @@ export function OverviewPage() {
     queryKey: ['dashboard'],
     queryFn: getDashboard,
     retry: 1,
+    refetchInterval: 10_000,
   })
 
   const { data: health } = useQuery({
     queryKey: ['health'],
     queryFn: getHealth,
     retry: 1,
-    refetchInterval: 30_000,
+    refetchInterval: 10_000,
   })
 
   const firstName = user?.displayName?.split(' ')[0] ?? 'there'
@@ -160,24 +161,36 @@ export function OverviewPage() {
                         fontSize: 12,
                       }}
                     >
-                      <span style={{ color: '#c6ccd3', fontWeight: 500 }}>{item.serviceName}</span>
-                      <span
-                        style={{
-                          color:
-                            item.status === 'ACTIVE' || item.status === 'RUNNING'
-                              ? '#65d6b4'
-                              : item.status === 'FAILED'
-                                ? '#f87171'
-                                : '#f59e0b',
-                          fontSize: 11,
-                          fontFamily: 'ui-monospace, monospace',
-                        }}
-                      >
-                        {item.status}
-                      </span>
-                      <span style={{ color: '#5c6875', fontSize: 10 }}>
-                        {new Date(item.timestamp).toLocaleString()}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ color: '#c6ccd3', fontWeight: 500 }}>{item.serviceName}</span>
+                        {item.version && (
+                          <span style={{ color: '#6f7a86', fontSize: 10, fontFamily: 'monospace' }}>
+                            v{item.version}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span
+                          style={{
+                            color:
+                              item.status === 'DEPLOYED' || item.status === 'ACTIVE' || item.status === 'RUNNING' || item.status === 'SUCCESS'
+                                ? '#65d6b4'
+                                : item.status === 'BUILDING'
+                                  ? '#60a5fa'
+                                  : item.status === 'FAILED'
+                                    ? '#f87171'
+                                    : '#f59e0b',
+                            fontSize: 11,
+                            fontFamily: 'ui-monospace, monospace',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {item.status}
+                        </span>
+                        <span style={{ color: '#5c6875', fontSize: 10 }}>
+                          {new Date(item.timestamp).toLocaleString()}
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -213,28 +226,50 @@ export function OverviewPage() {
                     ? 'Connected'
                     : health
                       ? 'Unavailable'
-                      : 'Not connected'
+                      : 'Checking...'
                 }
                 tone={health?.database === 'UP' ? 'success' : 'warning'}
               />
               <Connection
                 name="GitHub"
-                status={health?.github === 'Connected' ? 'Connected' : 'Not connected'}
-                tone={health?.github === 'Connected' ? 'success' : 'neutral'}
+                status={
+                  health?.github === 'Connected'
+                    ? 'Connected'
+                    : health?.github === 'NOT_CONFIGURED' || health?.github === 'Not connected'
+                      ? 'Not configured'
+                      : health?.github === 'AUTH_FAILED'
+                        ? 'Authentication failed'
+                        : health
+                          ? 'Unavailable'
+                          : 'Checking...'
+                }
+                tone={
+                  health?.github === 'Connected'
+                    ? 'success'
+                    : health?.github === 'NOT_CONFIGURED' || health?.github === 'Not connected'
+                      ? 'neutral'
+                      : 'warning'
+                }
               />
               <Connection
                 name="Kubernetes"
                 status={
-                  health?.kubernetes === 'UP'
-                    ? 'Connected'
+                  health?.kubernetes === 'UP' || health?.kubernetes === 'Connected'
+                    ? health.kubernetesVersion
+                      ? `Connected (${health.kubernetesVersion})`
+                      : 'Connected'
                     : health?.kubernetes === 'NOT_CONFIGURED'
                       ? 'Not configured'
-                      : health
-                        ? 'Unavailable'
-                        : 'Checking...'
+                      : health?.kubernetes === 'AUTH_FAILED'
+                        ? 'Authentication failed'
+                        : health?.kubernetes === 'CERT_ERROR'
+                          ? 'Certificate error'
+                          : health
+                            ? 'Unavailable'
+                            : 'Checking...'
                 }
                 tone={
-                  health?.kubernetes === 'UP'
+                  health?.kubernetes === 'UP' || health?.kubernetes === 'Connected'
                     ? 'success'
                     : health?.kubernetes === 'NOT_CONFIGURED'
                       ? 'neutral'
@@ -244,7 +279,7 @@ export function OverviewPage() {
               <Connection
                 name="Metrics (Prometheus)"
                 status={
-                  health?.prometheus === 'UP'
+                  health?.prometheus === 'UP' || health?.prometheus === 'Connected'
                     ? 'Connected'
                     : health?.prometheus === 'NOT_CONFIGURED'
                       ? 'Not configured'
@@ -253,9 +288,32 @@ export function OverviewPage() {
                         : 'Checking...'
                 }
                 tone={
-                  health?.prometheus === 'UP'
+                  health?.prometheus === 'UP' || health?.prometheus === 'Connected'
                     ? 'success'
                     : health?.prometheus === 'NOT_CONFIGURED'
+                      ? 'neutral'
+                      : 'warning'
+                }
+              />
+              <Connection
+                name="GitOps (ArgoCD)"
+                status={
+                  health?.argocd === 'Connected'
+                    ? 'Connected'
+                    : health?.argocd === 'CRD_REGISTERED'
+                      ? 'CRD Registered'
+                      : health?.argocd === 'NOT_CONFIGURED'
+                        ? 'Not configured'
+                        : health?.argocd === 'NOT_INSTALLED'
+                          ? 'Not installed'
+                          : health
+                            ? 'Unavailable'
+                            : 'Checking...'
+                }
+                tone={
+                  health?.argocd === 'Connected' || health?.argocd === 'CRD_REGISTERED'
+                    ? 'success'
+                    : health?.argocd === 'NOT_CONFIGURED' || health?.argocd === 'NOT_INSTALLED'
                       ? 'neutral'
                       : 'warning'
                 }

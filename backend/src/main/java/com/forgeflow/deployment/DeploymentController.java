@@ -21,10 +21,15 @@ public class DeploymentController {
 
     private final DeploymentRepository deploymentRepository;
     private final ServiceRepository serviceRepository;
+    private final DeploymentService deploymentService;
 
-    public DeploymentController(DeploymentRepository deploymentRepository, ServiceRepository serviceRepository) {
+    public DeploymentController(
+            DeploymentRepository deploymentRepository,
+            ServiceRepository serviceRepository,
+            DeploymentService deploymentService) {
         this.deploymentRepository = deploymentRepository;
         this.serviceRepository = serviceRepository;
+        this.deploymentService = deploymentService;
     }
 
     @GetMapping
@@ -46,15 +51,33 @@ public class DeploymentController {
     }
 
     @PostMapping
-    @Transactional
     public ResponseEntity<DeploymentDto> create(@Valid @RequestBody CreateDeploymentRequest request, Authentication auth) {
         ServiceEntity service = serviceRepository.findById(request.serviceId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Service not found"));
-        Deployment deployment = new Deployment(service, request.version(), request.environment(), auth.getName());
-        deployment.setImageTag(request.imageTag());
-        deployment.setNotes(request.notes());
-        Deployment saved = deploymentRepository.save(deployment);
+        Deployment saved = deploymentService.createAndTriggerDeployment(
+                service,
+                request.version(),
+                request.environment(),
+                request.imageTag(),
+                request.notes(),
+                auth != null ? auth.getName() : "system"
+        );
         return ResponseEntity.status(HttpStatus.CREATED).body(toDto(saved));
+    }
+
+    @PostMapping("/{id}/sync")
+    public DeploymentDto sync(@PathVariable Long id) {
+        Deployment synced = deploymentService.syncDeployment(id);
+        if (synced == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Deployment not found");
+        }
+        return toDto(synced);
+    }
+
+    @PostMapping("/sync")
+    public ResponseEntity<java.util.Map<String, Object>> syncAll() {
+        int updated = deploymentService.syncAll();
+        return ResponseEntity.ok(java.util.Map.of("message", "Synchronized deployments with Kubernetes", "updatedCount", updated));
     }
 
     @PatchMapping("/{id}/status")

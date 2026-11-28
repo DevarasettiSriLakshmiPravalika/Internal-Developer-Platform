@@ -8,3 +8,15 @@ spring:
     database-platform: org.hibernate.dialect.H2Dialect
   flyway:
     locations: classpath:db/migration
+
+integrations:
+  github:
+    token: ""
+    org: ""
+  kubernetes:
+    url: ""
+    kubeconfig-path: ""
+  prometheus:
+    url: ""
+  argocd:
+    url: ""

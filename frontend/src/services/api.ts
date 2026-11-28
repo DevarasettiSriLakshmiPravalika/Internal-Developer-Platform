@@ -32,6 +32,8 @@ export type HealthStatus = {
   github?: string
   prometheus: string
   kubernetes: string
+  argocd?: string
+  kubernetesVersion?: string
   message: string
 }
 
@@ -95,6 +97,23 @@ export async function getDeployments(page = 0, serviceId?: number) {
   const response = await api.get<PagedResponse<Deployment>>('/api/deployments', {
     params: { page, size: 20, ...(serviceId !== undefined ? { serviceId } : {}) },
   })
+  return response.data
+}
+
+export async function createDeployment(req: {
+  serviceId: number
+  version: string
+  environment?: string
+  imageTag?: string
+  notes?: string
+}) {
+  const response = await api.post<Deployment>('/api/deployments', req)
+  return response.data
+}
+
+export async function syncDeployments(id?: number) {
+  const url = id !== undefined ? `/api/deployments/${id}/sync` : '/api/deployments/sync'
+  const response = await api.post(url)
   return response.data
 }
 

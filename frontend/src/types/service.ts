@@ -1,5 +1,5 @@
 export type ServiceStatus = 'PENDING' | 'PROVISIONING' | 'ACTIVE' | 'FAILED' | 'ARCHIVED'
-export type DeploymentStatus = 'PENDING' | 'DEPLOYING' | 'RUNNING' | 'FAILED' | 'ROLLED_BACK'
+export type DeploymentStatus = 'PENDING' | 'BUILDING' | 'DEPLOYING' | 'DEPLOYED' | 'FAILED' | 'UNKNOWN' | 'RUNNING' | 'ROLLED_BACK'
 export type PipelineStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELLED'
 
 export interface Service {
@@ -91,5 +91,5 @@ export interface DashboardMetrics {
   pipelineHealthPercent: number
   successPipelines: number
   failedPipelines: number
-  recentActivity: { serviceName: string; status: string; timestamp: string }[]
+  recentActivity: { serviceName: string; status: string; timestamp: string; version?: string; environment?: string }[]
 }

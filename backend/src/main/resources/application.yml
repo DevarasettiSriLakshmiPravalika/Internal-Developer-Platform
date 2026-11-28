@@ -51,8 +51,11 @@ integrations:
   prometheus:
     url: ${PROMETHEUS_URL:http://prometheus:9090}
   kubernetes:
-    url: ${KUBERNETES_API_URL:}
+    url: ${KUBERNETES_API_URL:https://desktop-control-plane:57397}
+    kubeconfig-path: ${KUBECONFIG:/app/config/kubeconfig}
     token: ${KUBERNETES_TOKEN:}
+    connection-timeout-ms: ${KUBERNETES_CONNECTION_TIMEOUT:3000}
+    request-timeout-ms: ${KUBERNETES_REQUEST_TIMEOUT:5000}
 
 async:
   core-pool-size: 4

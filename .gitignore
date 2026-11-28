@@ -10,3 +10,5 @@ backend/target/
 .vscode/settings.json
 *.iml
 .DS_Store
+
+.secrets/
